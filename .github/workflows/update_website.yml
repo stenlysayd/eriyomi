@@ -1,0 +1,14 @@
+name: Validate download links
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: |
+          grep -q 'https://stenlysayd.github.io/' app/src/main/java/eu/kanade/presentation/more/settings/screen/about/AboutScreen.kt
+          grep -q '"stenlysayd/eriyomi"' app/src/main/java/eu/kanade/tachiyomi/data/updater/AppUpdateChecker.kt
+          test -s PRIVACY.md
+          test -s CHANGELOG-ERIYOMI.md
