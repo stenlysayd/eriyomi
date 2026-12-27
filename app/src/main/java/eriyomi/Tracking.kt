@@ -28,6 +28,7 @@ fun TrackPanel() {
     var queue by remember { mutableStateOf(g.delayed.getItems()) }
     var tracks by remember { mutableStateOf(emptyMap<Long, Track?>()) }
     var sending by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
     LaunchedEffect(queue) {
         tracks = withContext(Dispatchers.IO) { queue.associate { it.trackId to g.tracks.awaitOne(it.trackId) } }
     }
@@ -38,7 +39,11 @@ fun TrackPanel() {
                 "Antrean · ${queue.size} · Pergantian akun menahan kiriman. Gunakan server untuk memperbarui tautan saja.",
             )
         }
-        items(queue) { pending ->
+        item {
+            if (message.isNotEmpty()) Text(message)
+            if (!sending) Action("Segarkan antrean") { queue = g.delayed.getItems() }
+        }
+        items(queue, key = { it.trackId }) { pending ->
             val track = tracks[pending.trackId]
             Text(
                 "${track?.title.orEmpty()} · ${track?.let {
@@ -65,11 +70,19 @@ fun TrackPanel() {
                                 }
                             } finally {
                                 queue = g.delayed.getItems()
+                                val remaining = queue.find { it.trackId == pending.trackId }
+                                message = when {
+                                    remaining == null -> "Sinkronisasi selesai"
+                                    remaining.remote != null -> "Periksa kembali progres server"
+                                    else -> "Masih dalam antrean. Periksa akun dan koneksi."
+                                }
                                 sending = false
                             }
                         }
                     }
-                    if (pending.remote != null) {
+                    if (track == null) {
+                        Text("Tautan belum tersedia")
+                    } else if (pending.remote != null) {
                         Action("Gunakan server") { send("remote") }
                         Action("Timpa server") { send("local") }
                     } else {

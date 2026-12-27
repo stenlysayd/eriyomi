@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
@@ -118,9 +119,20 @@ class Editions(private val id: Long) : Screen() {
                 library = g.getFavorites.await()
                 main = g.getTitle.await(id)
                 notes = main?.notes.orEmpty()
+                if (main == null) status = "Judul sudah tidak tersedia"
             }
         }
-        val m = main ?: return
+        val m = main
+        if (m == null) {
+            Scaffold(topBar = { AppBar(title = "Versi bab", navigateUp = nav::pop, scrollBehavior = it) }) { padding ->
+                if (status.isEmpty()) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth().padding(padding))
+                } else {
+                    Text(status, Modifier.padding(padding).padding(16.dp))
+                }
+            }
+            return
+        }
         val sources = remember(library, m) { (library + m).associateBy { it.id } }
         val ids = (order + id).distinct().filter { it in sources }
         LaunchedEffect(ids) { chapters = withContext(Dispatchers.IO) { ids.flatMap { g.chapters.await(it) } } }
@@ -136,7 +148,9 @@ class Editions(private val id: Long) : Screen() {
         }
         fun reorder(next: List<Long>) {
             order = next
-            prefs.edit().putString("ed.$id", next.joinToString(",")).apply()
+            val edit = prefs.edit()
+            if (next.size == 1) edit.remove("ed.$id") else edit.putString("ed.$id", next.joinToString(","))
+            edit.apply()
         }
         val recommended = remember(library, m, hide) {
             if (hide) {
@@ -212,7 +226,11 @@ class Editions(private val id: Long) : Screen() {
                     }
                     OutlinedTextField(query, { query = it }, label = { Text("Cari edisi di pustaka") })
                     if (query.isNotBlank()) {
-                        library.filter { it.id !in ids && it.title.contains(query, true) }.take(10).forEach { other ->
+                        val candidates = library.filter {
+                            it.id !in ids && it.title.contains(query.trim(), true)
+                        }.take(10)
+                        if (candidates.isEmpty()) Text("Tidak ada edisi lain yang cocok")
+                        candidates.forEach { other ->
                             Action("+ ${other.title} · ${online.get(other.source)}") {
                                 reorder(ids + other.id)
                                 query = ""
@@ -229,6 +247,7 @@ class Editions(private val id: Long) : Screen() {
                         }
                     }
                 }
+                if (versions.isEmpty()) item { Text("Belum ada bab untuk edisi ini") }
                 items(versions, { it.first.id }) { (ch, n) ->
                     OutlinedCard(
                         onClick = { c.startActivity(ReaderActivity.newIntent(c, ch.mangaId, ch.id)) },

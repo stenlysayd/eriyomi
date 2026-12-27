@@ -55,24 +55,28 @@ abstract class BaseSourcePagingSource(
 
         return try {
             val source = source()
-            val mangasPage = withContext(Dispatchers.IO) {
-                requestNextPage(source, page.toInt())
-                    .takeIf { it.mangas.isNotEmpty() }
-                    ?: throw NoResultsException()
+            // Some catalogues repeat a page before returning new titles.
+            // Bound the requests for sources that never signal the end.
+            for (offset in 0..3) {
+                val current = page + offset
+                val response = withContext(Dispatchers.IO) { requestNextPage(source, current.toInt()) }
+                if (response.mangas.isEmpty()) {
+                    if (current == 1L) throw NoResultsException()
+                    break
+                }
+                val fresh = response.mangas.distinctBy { it.url }.filterNot { it.url in seenManga }
+                if (fresh.isNotEmpty()) {
+                    val manga = networkToLocalManga(fresh.map { it.toDomainManga(source.id) })
+                    seenManga.addAll(manga.map { it.url })
+                    return LoadResult.Page(
+                        data = manga,
+                        prevKey = null,
+                        nextKey = if (response.hasNextPage) current + 1 else null,
+                    )
+                }
+                if (!response.hasNextPage) break
             }
-
-            val manga = mangasPage.mangas
-                .map { it.toDomainManga(source.id) }
-                .distinctBy { it.url }
-                .filterNot { it.url in seenManga }
-                .let { networkToLocalManga(it) }
-            seenManga.addAll(manga.map { it.url })
-
-            LoadResult.Page(
-                data = manga,
-                prevKey = null,
-                nextKey = if (mangasPage.hasNextPage && manga.isNotEmpty()) page + 1 else null,
-            )
+            LoadResult.Page(data = emptyList(), prevKey = null, nextKey = null)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -80,12 +84,8 @@ abstract class BaseSourcePagingSource(
         }
     }
 
-    override fun getRefreshKey(state: PagingState<Long, Manga>): Long? {
-        return state.anchorPosition?.let { anchorPosition ->
-            val anchorPage = state.closestPageToPosition(anchorPosition)
-            anchorPage?.prevKey ?: anchorPage?.nextKey
-        }
-    }
+    // This forward-only source has no prepend key to recover earlier pages.
+    override fun getRefreshKey(state: PagingState<Long, Manga>): Long? = null
 }
 
 class NoResultsException : Exception()

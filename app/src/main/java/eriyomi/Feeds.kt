@@ -13,6 +13,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +36,7 @@ import mihon.app.di.appGraph
 import mihon.domain.manga.model.toDomainManga
 import org.json.JSONArray
 import org.json.JSONObject
+import tachiyomi.domain.source.interactor.GetRemoteManga
 
 private fun flatten(filters: List<*>): List<Filter<*>> = filters.filterIsInstance<Filter<*>>().flatMap {
     if (it is Filter.Group<*>) flatten(it.state) else listOf(it)
@@ -63,7 +65,9 @@ private fun restore(source: Source, data: JSONArray): FilterList {
                 null
             } else {
                 val v = stored.getString("value")
-                Filter.Sort.Selection(v.substringBefore(',').toInt(), v.substringAfter(',').toBoolean())
+                val index = v.substringBefore(',').toInt()
+                require(index in filter.values.indices)
+                Filter.Sort.Selection(index, v.substringAfter(',').toBooleanStrict())
             }
             else -> Unit
         }
@@ -72,8 +76,18 @@ private fun restore(source: Source, data: JSONArray): FilterList {
 }
 
 @Composable
-fun FeedActions(source: Source, query: String, filters: FilterList, onTag: (String) -> Unit, onFeeds: () -> Unit) {
+fun FeedActions(
+    source: Source,
+    query: String,
+    appliedFilters: FilterList,
+    filters: FilterList,
+    onTag: (String) -> Unit,
+    onFeeds: () -> Unit,
+) {
     val c = LocalContext.current
+    val privateMode by remember(source.id) {
+        c.appGraph.incognitoState.subscribe(source.id)
+    }.collectAsState(initial = true)
     var expand by remember { mutableStateOf(false) }
     val tags = filters.filterIsInstance<Filter.Group<*>>().filter { group ->
         listOf("genre", "tag", "tema").any { group.name.contains(it, true) }
@@ -83,9 +97,9 @@ fun FeedActions(source: Source, query: String, filters: FilterList, onTag: (Stri
         if (expand) tags.forEach { name -> Action(name) { onTag(name) } }
     }
     Action("Simpan feed") {
-        if (!c.appGraph.basePreferences.incognitoMode.get()) {
+        if (!privateMode) {
             val obj = JSONObject().put("source", source.id.toString()).put("label", source.name)
-                .put("query", query).put("filters", snapshot(filters)).put("order", System.currentTimeMillis())
+                .put("query", query).put("filters", snapshot(appliedFilters)).put("order", System.currentTimeMillis())
             c.getSharedPreferences("feed", Context.MODE_PRIVATE).edit()
                 .putString(java.util.UUID.randomUUID().toString(), obj.toString()).apply()
             onFeeds()
@@ -108,6 +122,12 @@ fun FeedPanel() {
         item { Text("Simpan pencarian dari Jelajah. Segarkan tiap panel untuk mengambil halaman pertama.") }
         items(rows.keys.sortedByDescending { JSONObject(rows[it].toString()).optLong("order") }, { it }) { id ->
             val data = JSONObject(rows[id].toString())
+            val query = data.getString("query")
+            val description = when (query) {
+                GetRemoteManga.QUERY_POPULAR -> "Populer"
+                GetRemoteManga.QUERY_LATEST -> "Terbaru"
+                else -> query.ifBlank { "Pencarian berfilter" }
+            }
             fun save() {
                 prefs.edit().putString(id, data.toString()).apply()
                 rows = prefs.all.toMap()
@@ -115,7 +135,7 @@ fun FeedPanel() {
             ElevatedCard(Modifier.padding(vertical = 6.dp).fillMaxWidth()) {
                 Column(Modifier.padding(12.dp)) {
                     Text(
-                        "${data.getString("label")} · ${data.getString("query")}",
+                        "${data.getString("label")} · $description",
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Text("Terakhir berhasil · ${date(data.optLong("time"))}")
@@ -132,11 +152,18 @@ fun FeedPanel() {
                                                 checkNotNull(
                                                     c.appGraph.sourceManager.get(data.getString("source").toLong()),
                                                 )
-                                            val list = source.getSearchManga(
-                                                1,
-                                                data.getString("query"),
-                                                restore(source, data.getJSONArray("filters")),
-                                            )
+                                            if (c.appGraph.incognitoState.await(source.id)) {
+                                                return@withContext null
+                                            }
+                                            val list = when (query) {
+                                                GetRemoteManga.QUERY_POPULAR -> source.getPopularManga(1)
+                                                GetRemoteManga.QUERY_LATEST -> source.getLatestUpdates(1)
+                                                else -> source.getSearchManga(
+                                                    1,
+                                                    query,
+                                                    restore(source, data.getJSONArray("filters")),
+                                                )
+                                            }
                                             val mangas = c.appGraph.toLocal(
                                                 list.mangas.distinctBy {
                                                     it.url
@@ -147,6 +174,14 @@ fun FeedPanel() {
                                                     JSONObject().put("id", it.id).put("title", it.title)
                                                 },
                                             )
+                                        }
+                                        if (result == null) {
+                                            android.widget.Toast.makeText(
+                                                c,
+                                                "Keluar dari mode privat dahulu",
+                                                android.widget.Toast.LENGTH_SHORT,
+                                            ).show()
+                                            return@launch
                                         }
                                         data.put(
                                             "items",

@@ -116,6 +116,7 @@ interface AppGraph : ViewModelGraph {
     val networkHelper: NetworkHelper
     val javaScriptEngine: JavaScriptEngine
 
+    val incognitoState: eu.kanade.domain.source.interactor.GetIncognitoState
     val delayed: eu.kanade.domain.track.store.DelayedTrackingStore
     val trackChapter: eu.kanade.domain.track.interactor.TrackChapter
     val tracks: tachiyomi.domain.track.interactor.GetTracks

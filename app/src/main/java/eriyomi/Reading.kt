@@ -23,6 +23,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -33,8 +34,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mihon.app.di.appGraph
-import org.json.JSONArray
-import org.json.JSONObject
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.library.model.LibraryManga
 import tachiyomi.domain.manga.model.Manga
@@ -59,7 +58,8 @@ fun SessionsPanel(library: List<LibraryManga>) {
             Triple(day, k, value.toString().substringAfter(',').toLong())
         }.sortedByDescending { it.second }
     }
-    val days = rows.groupBy { it.first }
+    val titles = remember(library) { library.associate { it.id to it.manga.title } }
+    val days = remember(rows) { rows.groupBy { it.first } }
     val streak = generateSequence(
         if (today in
             days
@@ -104,11 +104,13 @@ fun SessionsPanel(library: List<LibraryManga>) {
         item {
             Actions { listOf(1, 7, 30, 84).forEach { Action("Hapus $it hari") { delete = it } } }
         }
-        items(rows) { Text("${date(it.second.substringBefore('.').toLong())} · ${it.third / 1000} detik") }
+        items(rows, key = { it.second }) { (_, key, duration) ->
+            val mangaId = sessions.getString(key, null)?.substringBefore(',')?.toLongOrNull()
+            Text(titles[mangaId] ?: "Di luar pustaka", style = MaterialTheme.typography.titleMedium)
+            Text("${date(key.substringBefore('.').toLong())} · ${duration / 1000} detik")
+        }
     }
-    if (delete >
-        0
-    ) {
+    if (delete > 0) {
         AlertDialog(
             onDismissRequest = { delete = 0 },
             title = { Text("Hapus sesi $delete hari terakhir?") },
@@ -140,13 +142,21 @@ fun MarkButton(manga: Manga, chapter: Chapter, page: Int) {
             text = { OutlinedTextField(label, { label = it.take(240) }, label = { Text("Label atau catatan") }) },
             confirmButton = {
                 TextButton(onClick = {
-                    val mark = JSONObject().put("source", manga.source.toString()).put("url", manga.url)
-                        .put("chapter", chapter.url).put("title", manga.title).put("name", chapter.name)
-                        .put("page", page).put("note", label)
-                    c.getSharedPreferences(
-                        "marks",
-                        0,
-                    ).edit().putString(java.util.UUID.randomUUID().toString(), mark.toString()).apply()
+                    val mark =
+                        PageMark(
+                            manga.source.toString(),
+                            manga.url,
+                            chapter.url,
+                            manga.title,
+                            chapter.name,
+                            page,
+                            label,
+                        )
+                    val store = c.getSharedPreferences("marks", 0)
+                    val encoded = markJson.encodeToString(mark)
+                    if (encoded !in store.all.values) {
+                        store.edit().putString(java.util.UUID.randomUUID().toString(), encoded).apply()
+                    }
                     label = ""
                     show = false
                 }) { Text("Simpan") }
@@ -163,21 +173,24 @@ fun MarksPanel() {
     var marks by remember { mutableStateOf(store.all.toMap()) }
     var undo by remember { mutableStateOf<Pair<String, String>?>(null) }
     var notice by remember { mutableStateOf("") }
+    var importing by remember { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val parsed = remember(marks) {
+        marks.mapValues { markJson.decodeFromString<PageMark>(it.value.toString()) }
+    }
+    val results = remember(parsed, query) {
+        parsed.entries.filter { it.value.matches(query.trim()) }
+            .sortedWith(compareBy({ it.value.title }, { it.value.name }, { it.value.page }))
+    }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) {
             scope.launch {
                 notice = withContext(Dispatchers.IO) {
                     runCatching {
-                        val data = JSONObject().put("eriyomi", 1).put(
-                            "marks",
-                            JSONArray(
-                                marks.values.map {
-                                    JSONObject(it.toString())
-                                },
-                            ),
-                        )
+                        val data = markJson.encodeToString(MarkArchive(1, parsed.values.toList()))
+                        require(data.length <= 2_000_000)
                         checkNotNull(c.contentResolver.openOutputStream(uri, "wt")).bufferedWriter().use {
-                            it.write(data.toString())
+                            it.write(data)
                         }
                         "Penanda disimpan"
                     }.getOrElse { "Ekspor gagal" }
@@ -187,9 +200,10 @@ fun MarksPanel() {
     }
     val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
+            importing = true
             scope.launch {
-                notice = withContext(Dispatchers.IO) {
-                    runCatching {
+                try {
+                    val result = withContext(Dispatchers.IO) {
                         val data = checkNotNull(c.contentResolver.openInputStream(uri)).bufferedReader().use {
                             val buf = CharArray(2_000_001)
                             var n = 0
@@ -199,61 +213,68 @@ fun MarksPanel() {
                                 n += size
                             }
                             require(n < buf.size)
-                            JSONObject(String(buf, 0, n))
+                            String(buf, 0, n)
                         }
-                        require(data.getInt("eriyomi") == 1)
-                        val arr = data.getJSONArray("marks")
+                        val fresh = newMarks(data, parsed.values)
                         val edit = store.edit()
-                        val seen = marks.values.mapTo(hashSetOf()) { it.toString() }
-                        repeat(arr.length()) {
-                            val mark = arr.getJSONObject(it)
-                            require(mark.getInt("page") in 1..100000 && mark.getString("note").length <= 240)
-                            mark.getString("source").toLong()
-                            listOf("url", "chapter", "name", "title").forEach { key -> mark.getString(key) }
-                            if (seen.add(
-                                    mark.toString(),
-                                )
-                            ) {
-                                edit.putString(java.util.UUID.randomUUID().toString(), mark.toString())
-                            }
+                        fresh.forEach { mark ->
+                            edit.putString(java.util.UUID.randomUUID().toString(), markJson.encodeToString(mark))
                         }
                         edit.apply()
-                        marks = store.all.toMap()
-                        "Impor selesai"
-                    }.getOrElse { "Berkas penanda tidak valid" }
+                        fresh.size
+                    }
+                    marks = store.all.toMap()
+                    undo = null
+                    notice = "Impor selesai · $result penanda baru"
+                } catch (error: Exception) {
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    notice = "Berkas penanda tidak valid"
+                } finally {
+                    importing = false
                 }
             }
         }
     }
     LazyColumn {
         item {
-            Actions {
-                Action("Ekspor JSON") { export.launch("Eriyomi-penanda.json") }
-                Action("Impor") { restore.launch(arrayOf("application/json", "text/plain")) }
-                undo?.let { old ->
-                    Action("Urungkan") {
-                        store.edit().putString(old.first, old.second).apply()
-                        marks = store.all.toMap()
-                        undo = null
+            if (importing) {
+                Text("Mengimpor penanda…")
+            } else {
+                Actions {
+                    Action("Ekspor JSON") { export.launch("Eriyomi-penanda.json") }
+                    Action("Impor") { restore.launch(arrayOf("application/json", "text/plain")) }
+                    undo?.let { old ->
+                        Action("Urungkan") {
+                            store.edit().putString(old.first, old.second).apply()
+                            marks = store.all.toMap()
+                            undo = null
+                        }
                     }
                 }
             }
             Text(notice.ifEmpty { "Untuk menambah penanda, buka menu saat membaca." })
         }
-        items(marks.keys.sorted()) { id ->
-            val json = marks[id].toString()
-            val m = JSONObject(json)
-            Text("${m.getString("title")} · ${m.getString("name")} · hlm. ${m.getInt("page")}")
-            Text(m.getString("note"))
+        item {
+            OutlinedTextField(
+                query,
+                { query = it },
+                Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("Cari judul, bab, atau catatan · ${results.size}") },
+            )
+        }
+        items(results, key = { it.key }) { (id, m) ->
+            Text("${m.title} · ${m.name} · hlm. ${m.page}", style = MaterialTheme.typography.titleMedium)
+            if (m.note.isNotBlank()) Text(m.note)
             Actions {
                 Action("Buka") {
                     scope.launch {
                         val chapter = withContext(Dispatchers.IO) {
                             val title = c.appGraph.getTitle.subscribe(
-                                m.getString("url"),
-                                m.getString("source").toLong(),
+                                m.url,
+                                m.source.toLong(),
                             ).first()
-                            title?.let { c.appGraph.chapters.await(it.id).find { it.url == m.getString("chapter") } }
+                            title?.let { c.appGraph.chapters.await(it.id).find { it.url == m.chapter } }
                         }
                         if (chapter == null) {
                             notice = "Bab belum tersedia di pustaka"
@@ -261,16 +282,18 @@ fun MarksPanel() {
                             c.startActivity(
                                 ReaderActivity.newIntent(c, chapter.mangaId, chapter.id).putExtra(
                                     "page_index",
-                                    m.getInt("page") - 1,
+                                    m.page - 1,
                                 ),
                             )
                         }
                     }
                 }
-                Action("Hapus") {
-                    undo = id to json
-                    store.edit().remove(id).apply()
-                    marks = store.all.toMap()
+                if (!importing) {
+                    Action("Hapus") {
+                        undo = id to marks[id].toString()
+                        store.edit().remove(id).apply()
+                        marks = store.all.toMap()
+                    }
                 }
             }
         }
