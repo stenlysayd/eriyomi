@@ -1,4 +1,15 @@
-# Eriyomi · Tahap 3
+# Catatan perubahan Eriyomi
+
+## 1.0.1 (2)
+
+- Rak memakai tab yang mengikuti bagian aktif. Filter offline membuka bab lokal yang belum dibaca. Pratinjau pembaruan bisa menampilkan kegagalan saja dan mereset pengecualian sekali jalan.
+- Feed menyimpan mode dan filter yang aktif. Populer dan Terbaru memakai permintaan masing-masing. Mode privat per sumber menahan penyimpanan dan penyegaran feed.
+- Jelajah melewati halaman yang seluruhnya duplikat dalam batas sejumlah percobaan. Lanjut baca mencari bab berikutnya dari posisi terakhir.
+- Penanda bisa dicari menurut judul, bab, dan catatan. Impor JSON skema 1 memvalidasi arsip sebelum menulis dan melewati penanda yang sudah ada.
+- Antrean pelacak mempertahankan progres terbaru ketika konflik tertahan dan meminta keputusan lagi jika progres server berubah.
+- Edisi mengenali penanda bab khusus dalam bahasa Indonesia dan menyamakan nomor jilid yang diawali nol.
+
+## 1.0.0
 
 15 Desember 2026 · Basis Mihon v0.21.3 · Calon versi 1.0.0 (1) · `io.github.stenlysayd.eriyomi`
 

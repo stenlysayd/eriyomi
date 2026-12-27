@@ -6,7 +6,6 @@ import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.chapter.service.getChapterSort
 import tachiyomi.domain.history.repository.HistoryRepository
 import tachiyomi.domain.manga.interactor.GetManga
-import kotlin.math.max
 
 @Inject
 class GetNextChapters(
@@ -37,22 +36,18 @@ class GetNextChapters(
         fromChapterId: Long,
         onlyUnread: Boolean = true,
     ): List<Chapter> {
-        val chapters = await(mangaId, onlyUnread)
-        val currChapterIndex = chapters.indexOfFirst { it.id == fromChapterId }
-        val nextChapters = chapters.subList(max(0, currChapterIndex), chapters.size)
-
-        if (onlyUnread) {
-            return nextChapters
-        }
-
-        // The "next chapter" is either:
-        // - The current chapter if it isn't completely read
-        // - The chapters after the current chapter if the current one is completely read
-        val fromChapter = chapters.getOrNull(currChapterIndex)
-        return if (fromChapter != null && !fromChapter.read) {
-            nextChapters
-        } else {
-            nextChapters.drop(1)
-        }
+        // Locate the history anchor before filtering out completed chapters.
+        return chaptersFrom(await(mangaId, onlyUnread = false), fromChapterId, onlyUnread)
     }
+}
+
+internal fun chaptersFrom(chapters: List<Chapter>, fromChapterId: Long, onlyUnread: Boolean): List<Chapter> {
+    val index = chapters.indexOfFirst { it.id == fromChapterId }
+    val start = when {
+        index < 0 -> 0
+        chapters[index].read -> index + 1
+        else -> index
+    }
+    val remaining = chapters.subList(start, chapters.size)
+    return if (onlyUnread) remaining.filterNot { it.read } else remaining
 }

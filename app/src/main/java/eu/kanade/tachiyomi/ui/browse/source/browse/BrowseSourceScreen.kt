@@ -191,7 +191,8 @@ data class BrowseSourceScreen(
                         }
                         eriyomi.FeedActions(
                             source,
-                            state.toolbarQuery ?: state.listing.query.orEmpty(),
+                            state.listing.query.orEmpty(),
+                            state.listing.filters,
                             state.filters,
                             onTag = viewModel::searchGenre,
                             onFeeds = { navigator.push(eriyomi.Shelves("Feed")) },
