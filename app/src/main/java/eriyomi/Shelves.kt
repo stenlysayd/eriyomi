@@ -295,8 +295,8 @@ class Shelves(private val start: String = "Rak") : Screen() {
                             if (all.isNotEmpty()) {
                                 Action("Tampilkan semua") {
                                     query = ""
-                                    filter = "Semua"
-                                    failedOnly = false
+                                    if (tab == "Rak") filter = "Semua"
+                                    if (tab == "Pembaruan") failedOnly = false
                                 }
                             }
                         }
