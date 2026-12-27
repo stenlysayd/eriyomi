@@ -46,7 +46,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mihon.app.di.appGraph
+import tachiyomi.domain.chapter.model.Chapter
+import tachiyomi.domain.chapter.service.getChapterSort
 import tachiyomi.domain.library.model.LibraryManga
+import tachiyomi.domain.manga.model.Manga
 import tachiyomi.presentation.core.components.material.Scaffold
 import java.text.DateFormat
 import java.util.Date
@@ -89,6 +92,11 @@ class Shelves(private val start: String = "Rak") : Screen() {
         val needsOffline = tab == "Rak" && filter == "Unduhan belum dibaca"
         var scanning by remember { mutableStateOf(false) }
         var failedOnly by rememberSaveable { mutableStateOf(false) }
+        suspend fun unreadDownloads(manga: Manga): List<Chapter> {
+            val unread = graph.chapters.await(manga.id).filterNot { it.read }
+            val downloaded = graph.downloadManager.getDownloadedChapterIds(unread, manga)
+            return unread.filter { it.id in downloaded }.sortedWith(getChapterSort(manga, sortDescending = false))
+        }
         LaunchedEffect(revision, tab, needsOffline) {
             if (!needsLibrary) return@LaunchedEffect
             scanning = needsOffline
@@ -103,10 +111,8 @@ class Shelves(private val start: String = "Rak") : Screen() {
                     counts = graph.downloadManager.getDownloadCounts(all.map { it.manga })
                     if (tab == "Pembaruan") plan = c.planUpdates(all)
                     if (needsOffline) {
-                        offline = all.filter { (counts[it.id] ?: 0) > 0 }.filter {
-                            val ch = graph.nextChapters.await(it.id)
-                            graph.downloadManager.getDownloadedChapterIds(ch, it.manga).isNotEmpty()
-                        }.map { it.id }.toSet()
+                        offline = all.filter { (counts[it.id] ?: 0) > 0 && unreadDownloads(it.manga).isNotEmpty() }
+                            .mapTo(mutableSetOf()) { it.id }
                     }
                     library = all
                 }
@@ -123,13 +129,11 @@ class Shelves(private val start: String = "Rak") : Screen() {
                     if (id == null) {
                         graph.nextChapters.await().firstOrNull()
                     } else {
-                        val chapters = graph.nextChapters.await(id)
                         val manga = library?.find { it.id == id }?.manga
                         if (needsOffline && manga != null) {
-                            val downloaded = graph.downloadManager.getDownloadedChapterIds(chapters, manga)
-                            chapters.firstOrNull { it.id in downloaded }
+                            unreadDownloads(manga).firstOrNull()
                         } else {
-                            chapters.firstOrNull()
+                            graph.nextChapters.await(id).firstOrNull()
                         }
                     }
                 }
